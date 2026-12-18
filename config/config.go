@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
+	"strings"
+
 	"snorp/pkg/discord"
 )
 
@@ -30,6 +33,16 @@ type FileStorageOpts struct {
 	Permissions uint32 `json:"permissions"`
 }
 
+// DirectoryMode interprets the digits in config.json as Unix permissions.
+// JSON numbers cannot use Go's 0o prefix.
+func (opts FileStorageOpts) DirectoryMode() (os.FileMode, error) {
+	mode, err := strconv.ParseUint(strconv.FormatUint(uint64(opts.Permissions), 10), 8, 9)
+	if err != nil {
+		return 0, fmt.Errorf("invalid storage.file.permissions %d: use octal digits, e.g. 755", opts.Permissions)
+	}
+	return os.FileMode(mode), nil
+}
+
 func newDefaultConfig() *Config {
 	return &Config{
 		Bot: DiscordBot{
@@ -53,10 +66,9 @@ func newDefaultConfig() *Config {
 					Status: "online",
 					AFK:    false,
 				},
-				Token:          os.Getenv("DISCORD_TOKEN"),
 				Compress:       false,
 				LargeThreshold: 250,
-				Intents:        130955,
+				Intents:        3, // GUILDS | GUILD_MEMBERS
 			},
 		},
 		Storage: StorageOpts{
@@ -73,7 +85,7 @@ func (c *Config) readJsonConfig() error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(fileContent, &c)
+	return json.Unmarshal(fileContent, c)
 }
 
 func newSlogHandler() *slog.JSONHandler {
@@ -91,10 +103,14 @@ func NewConfig() (*Config, error) {
 	slog.SetDefault(slog.New(newSlogHandler()))
 	config := newDefaultConfig()
 	if err := config.readJsonConfig(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read config.json: %w", err)
 	}
+	if token, ok := os.LookupEnv("DISCORD_TOKEN"); ok {
+		config.Bot.Identity.Token = token
+	}
+	config.Bot.Identity.Token = strings.TrimSpace(config.Bot.Identity.Token)
 	if config.Bot.Identity.Token == "" {
-		return nil, fmt.Errorf("missing token")
+		return nil, fmt.Errorf("missing Discord bot token: set DISCORD_TOKEN")
 	}
 	return config, nil
 }

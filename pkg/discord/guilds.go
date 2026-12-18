@@ -75,8 +75,8 @@ type Experiments struct {
 }
 
 type UnavailableGuild struct {
-	ID          string
-	Unavailable bool
+	ID          string `json:"id"`
+	Unavailable bool   `json:"unavailable"`
 }
 
 // GatewayEvents
@@ -84,4 +84,14 @@ type UnavailableGuild struct {
 type GuildRoleCreate struct {
 	GuildID string `json:"guild_id"`
 	Role    *Role  `json:"role"`
+}
+
+type GuildRoleDelete struct {
+	GuildID string `json:"guild_id"`
+	RoleID  string `json:"role_id"`
+}
+
+type GuildMemberRemove struct {
+	GuildID string `json:"guild_id"`
+	User    User   `json:"user"`
 }

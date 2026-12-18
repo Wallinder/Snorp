@@ -2,26 +2,25 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"os/signal"
-	"snorp/internal/program"
-	"sync"
 	"syscall"
+
+	"snorp/internal/program"
 )
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
-	app := program.NewApplication()
-	app.InitDependencies(ctx)
-
-	var wg sync.WaitGroup
-	app.Start(ctx, &wg)
-
-	<-ctx.Done()
-	app.Stop(ctx, &wg)
-
+	app, err := program.NewApplication(ctx)
+	if err == nil {
+		err = app.Run(ctx)
+	}
+	stop()
+	if err != nil && !errors.Is(err, context.Canceled) {
+		slog.Error("snorp stopped", "error", err)
+		os.Exit(1)
+	}
 	slog.Info("snorp stopped gracefully")
 }

@@ -1,6 +1,7 @@
 package discord
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ type Discord struct {
 	ApiVersion   string
 	Websocket    *Websocket
 	HttpClient   *http.Client
+	readyMu      sync.RWMutex
 	ReadyData    *ReadyData
 	Metadata     Metadata
 	Connection   *DiscordConnection
@@ -48,6 +50,10 @@ var (
 )
 
 func NewDiscord(client *http.Client, identity Identity, api string, apiVersion string) (*Discord, error) {
+	return NewDiscordWithContext(context.Background(), client, identity, api, apiVersion)
+}
+
+func NewDiscordWithContext(ctx context.Context, client *http.Client, identity Identity, api string, apiVersion string) (*Discord, error) {
 	if client == nil {
 		client = http.DefaultClient
 	}
@@ -61,7 +67,7 @@ func NewDiscord(client *http.Client, identity Identity, api string, apiVersion s
 		ApiVersion: apiVersion,
 		Identity:   identity,
 		HttpClient: client,
-		ErrorChan:  make(chan error),
+		ErrorChan:  make(chan error, 1),
 		Connection: &DiscordConnection{
 			Resume: false,
 		},
@@ -69,10 +75,10 @@ func NewDiscord(client *http.Client, identity Identity, api string, apiVersion s
 			MaxRetries: 3,
 			ResetAfter: 30 * time.Second,
 		},
-		DispatchChan: make(chan DispatchMessage),
+		DispatchChan: make(chan DispatchMessage, 64),
 	}
 
-	if err := discord.setMetadata(); err != nil {
+	if err := discord.setMetadata(ctx); err != nil {
 		return nil, err
 	}
 
@@ -83,9 +89,13 @@ func NewDiscord(client *http.Client, identity Identity, api string, apiVersion s
 }
 
 func (d *Discord) NewDiscordRequest(method string, uri string, body io.Reader) (*http.Response, error) {
+	return d.NewDiscordRequestWithContext(context.Background(), method, uri, body)
+}
+
+func (d *Discord) NewDiscordRequestWithContext(ctx context.Context, method string, uri string, body io.Reader) (*http.Response, error) {
 	url := d.Api + "/v" + d.ApiVersion + uri
 
-	req, err := http.NewRequest(method, url, body)
+	req, err := http.NewRequestWithContext(ctx, method, url, body)
 	if err != nil {
 		return nil, err
 	}
@@ -97,16 +107,16 @@ func (d *Discord) NewDiscordRequest(method string, uri string, body io.Reader) (
 	return d.HttpClient.Do(req)
 }
 
-func (d *Discord) setMetadata() error {
-	response, err := d.NewDiscordRequest("GET", "/gateway/bot", nil)
+func (d *Discord) setMetadata(ctx context.Context) error {
+	response, err := d.NewDiscordRequestWithContext(ctx, http.MethodGet, "/gateway/bot", nil)
 	if err != nil {
-		return ErrUnableToSendRequest
+		return fmt.Errorf("%w: %w", ErrUnableToSendRequest, err)
 	}
 	defer response.Body.Close()
 
 	statusCode := response.StatusCode
 	if statusCode < 200 || statusCode >= 300 {
-		return ErrBadMetadataStatusCode
+		return fmt.Errorf("%w: HTTP %d", ErrBadMetadataStatusCode, statusCode)
 	}
 
 	body, err := io.ReadAll(response.Body)
@@ -115,7 +125,10 @@ func (d *Discord) setMetadata() error {
 	}
 
 	if err = json.Unmarshal(body, &d.Metadata); err != nil {
-		return ErrUnmarshalMetadata
+		return fmt.Errorf("%w: %w", ErrUnmarshalMetadata, err)
+	}
+	if d.Metadata.Url == "" {
+		return fmt.Errorf("%w: missing gateway URL", ErrUnmarshalMetadata)
 	}
 	return nil
 }
@@ -133,7 +146,19 @@ func (dc *DiscordConnection) SetSequence(seq int64) {
 }
 
 func (d *Discord) SetReadyData(readyData ReadyData) {
-	d.ReadyData = &readyData
+	d.setReady(&readyData)
+}
+
+func (d *Discord) setReady(ready *ReadyData) {
+	d.readyMu.Lock()
+	d.ReadyData = ready
+	d.readyMu.Unlock()
+}
+
+func (d *Discord) ready() *ReadyData {
+	d.readyMu.RLock()
+	defer d.readyMu.RUnlock()
+	return d.ReadyData
 }
 
 func (d *Discord) SetConnection(conn *websocket.Conn) {

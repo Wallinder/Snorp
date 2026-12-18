@@ -3,6 +3,7 @@ package discord
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 )
 
@@ -89,7 +90,11 @@ type ApplicationCommandOptionChoice struct {
 }
 
 func (d *Discord) BulkOverwriteCommands(commands []ApplicationCommand) ([]ApplicationCommand, error) {
-	uri := "/applications/" + d.ReadyData.Application.ID + "/commands"
+	ready := d.ready()
+	if ready == nil || ready.Application.ID == "" {
+		return nil, fmt.Errorf("cannot register commands before READY")
+	}
+	uri := "/applications/" + ready.Application.ID + "/commands"
 
 	body, err := json.Marshal(commands)
 	if err != nil {
@@ -101,6 +106,9 @@ func (d *Discord) BulkOverwriteCommands(commands []ApplicationCommand) ([]Applic
 		return nil, err
 	}
 	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, fmt.Errorf("register commands: HTTP %d", response.StatusCode)
+	}
 
 	data, err := io.ReadAll(response.Body)
 	if err != nil {

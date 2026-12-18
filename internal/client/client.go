@@ -3,6 +3,7 @@ package client
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -21,6 +22,17 @@ type CustomTransport struct {
 }
 
 func (ct *CustomTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	slog.Info("client request", "method", req.Method, "url", req.URL.Path)
+	// Raw interaction URLs carry a token. Only log and count route templates.
+	route := "other"
+	switch {
+	case strings.HasSuffix(req.URL.Path, "/gateway/bot"):
+		route = "/gateway/bot"
+	case strings.HasSuffix(req.URL.Path, "/commands"):
+		route = "/applications/{id}/commands"
+	case strings.HasSuffix(req.URL.Path, "/callback"):
+		route = "/interactions/{id}/{token}/callback"
+	}
+	slog.Info("client request", "method", req.Method, "url", route)
+	TotalClientHttpRequests.WithLabelValues(req.Method, route).Inc()
 	return ct.Next.RoundTrip(req)
 }

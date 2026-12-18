@@ -3,16 +3,31 @@ package storage
 import (
 	"encoding/gob"
 	"os"
+	"path/filepath"
 )
 
+func init() {
+	// JSON decoded into interface fields (e.g. User.Collectibles).
+	gob.Register(map[string]any{})
+	gob.Register([]any{})
+}
+
 func saveGob(path string, object any) error {
-	file, err := os.Create(path + ".gob")
+	// Only replace a good record once the new one is fully encoded and closed.
+	file, err := os.CreateTemp(filepath.Dir(path), ".snorp-*.tmp")
 	if err != nil {
 		return err
 	}
-	defer file.Close()
+	defer os.Remove(file.Name())
 
-	return gob.NewEncoder(file).Encode(object)
+	if err := gob.NewEncoder(file).Encode(object); err != nil {
+		file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path+".gob")
 }
 
 func readGob(path string, object any) error {
@@ -23,8 +38,4 @@ func readGob(path string, object any) error {
 	defer file.Close()
 
 	return gob.NewDecoder(file).Decode(object)
-}
-
-func deleteGob(path string) error {
-	return os.Remove(path + ".gob")
 }
