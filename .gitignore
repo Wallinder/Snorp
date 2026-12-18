@@ -1,1 +1,6 @@
 /storage/
+/snorp
+/snorp.exe
+.env
+.env.*
+!.env.example
