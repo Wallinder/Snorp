@@ -48,15 +48,15 @@ type Interval struct {
 }
 
 type Heartbeat struct {
-	Op int   `json:"op"`
-	D  int64 `json:"d"`
+	Op int    `json:"op"`
+	D  *int64 `json:"d"`
 }
 
 // Wrapper for heartbeat send
 func SendHeartbeat(ctx context.Context, conn *websocket.Conn, seq int64) error {
-	heartbeat := Heartbeat{
-		Op: HEARTBEAT,
-		D:  seq,
+	heartbeat := Heartbeat{Op: HEARTBEAT}
+	if seq != 0 {
+		heartbeat.D = &seq
 	}
 	return heartbeat.Send(ctx, conn, seq)
 }
@@ -81,7 +81,7 @@ type Identity struct {
 	Intents        int64              `json:"intents"`
 	Properties     IdentityProperties `json:"properties"`
 	Presence       Presence           `json:"presence"`
-	Shards         []int              `json:"shards,omitempty"`
+	Shards         []int              `json:"shard,omitempty"`
 }
 
 type IdentityProperties struct {

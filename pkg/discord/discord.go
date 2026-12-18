@@ -18,6 +18,7 @@ type Discord struct {
 	ApiVersion   string
 	Websocket    *Websocket
 	HttpClient   *http.Client
+	readyMu      sync.RWMutex
 	ReadyData    *ReadyData
 	Metadata     Metadata
 	Connection   *DiscordConnection
@@ -61,7 +62,7 @@ func NewDiscord(client *http.Client, identity Identity, api string, apiVersion s
 		ApiVersion: apiVersion,
 		Identity:   identity,
 		HttpClient: client,
-		ErrorChan:  make(chan error),
+		ErrorChan:  make(chan error, 1),
 		Connection: &DiscordConnection{
 			Resume: false,
 		},
@@ -69,7 +70,7 @@ func NewDiscord(client *http.Client, identity Identity, api string, apiVersion s
 			MaxRetries: 3,
 			ResetAfter: 30 * time.Second,
 		},
-		DispatchChan: make(chan DispatchMessage),
+		DispatchChan: make(chan DispatchMessage, 64),
 	}
 
 	if err := discord.setMetadata(); err != nil {
@@ -133,7 +134,19 @@ func (dc *DiscordConnection) SetSequence(seq int64) {
 }
 
 func (d *Discord) SetReadyData(readyData ReadyData) {
-	d.ReadyData = &readyData
+	d.setReady(&readyData)
+}
+
+func (d *Discord) setReady(ready *ReadyData) {
+	d.readyMu.Lock()
+	d.ReadyData = ready
+	d.readyMu.Unlock()
+}
+
+func (d *Discord) ready() *ReadyData {
+	d.readyMu.RLock()
+	defer d.readyMu.RUnlock()
+	return d.ReadyData
 }
 
 func (d *Discord) SetConnection(conn *websocket.Conn) {
