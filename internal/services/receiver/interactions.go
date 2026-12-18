@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+
 	"snorp/pkg/discord"
 )
 
@@ -12,16 +16,24 @@ func (s *DispatcherService) interactionHandler(_ context.Context, interaction di
 	}
 }
 
-func (s *DispatcherService) interactionCallback(interaction discord.Interaction, callback discord.InteractionCallback) {
+func (s *DispatcherService) interactionCallback(ctx context.Context, interaction discord.Interaction, callback discord.InteractionCallback) error {
 	uri := "/interactions/" + interaction.ID + "/" + interaction.Token + "/callback"
 
 	data, err := json.Marshal(callback)
 	if err != nil {
-		s.ErrChan <- err
+		return err
 	}
-
-	_, err = s.Discord.NewDiscordRequest("POST", uri, bytes.NewReader(data))
+	resp, err := s.Discord.NewDiscordRequestWithContext(ctx, http.MethodPost, uri, bytes.NewReader(data))
 	if err != nil {
-		s.ErrChan <- err
+		// An HTTP error can include the full request URL and interaction token.
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New("failed to send interaction callback")
 	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("interaction callback: HTTP %d", resp.StatusCode)
+	}
+	return nil
 }

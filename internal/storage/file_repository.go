@@ -26,8 +26,7 @@ type FileStorage struct {
 	Permissions os.FileMode
 }
 
-func NewStorage(path string, permissions uint32) (*FileStorage, error) {
-	perm := os.FileMode(permissions)
+func NewStorage(path string, perm os.FileMode) (*FileStorage, error) {
 	if err := os.MkdirAll(path, perm); err != nil {
 		return nil, err
 	}

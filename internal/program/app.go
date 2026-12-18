@@ -2,15 +2,19 @@ package program
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net"
 	"net/http"
+	"sync"
+	"time"
+
 	"snorp/config"
 	"snorp/internal/client"
 	"snorp/internal/server"
 	"snorp/internal/services/receiver"
 	"snorp/internal/storage"
 	"snorp/pkg/discord"
-	"sync"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -30,56 +34,70 @@ type Services struct {
 	Dispatcher *receiver.DispatcherService
 }
 
-func NewApplication() *Application {
-	config, err := config.NewConfig()
+func NewApplication(ctx context.Context) (*Application, error) {
+	cfg, err := config.NewConfig()
 	if err != nil {
-		panic(err)
+		return nil, err
+	}
+	opts := cfg.Storage.FileStorage
+	mode, err := opts.DirectoryMode()
+	if err != nil {
+		return nil, err
+	}
+	store, err := storage.NewStorage(opts.Path, mode)
+	if err != nil {
+		return nil, fmt.Errorf("initialize storage: %w", err)
+	}
+	httpClient := client.NewHttpClient()
+	bot, err := discord.NewDiscordWithContext(ctx, httpClient, cfg.Bot.Identity, cfg.Bot.Api, cfg.Bot.ApiVersion)
+	if err != nil {
+		return nil, fmt.Errorf("initialize Discord: %w", err)
 	}
 	return &Application{
-		Config:    config,
+		Config:    cfg,
 		Server:    server.NewHttpServer(),
-		Client:    client.NewHttpClient(),
+		Client:    httpClient,
 		StartTime: time.Now(),
-	}
+		Discord:   bot,
+		Storage:   store,
+		Services:  Services{Dispatcher: receiver.NewDispatchService(bot, store)},
+	}, nil
 }
 
-func (app *Application) InitDependencies(ctx context.Context) {
-	var err error
-	app.Storage, err = storage.NewStorage(
-		app.Config.Storage.FileStorage.Path,
-		app.Config.Storage.FileStorage.Permissions,
-	)
+func (app *Application) Run(ctx context.Context) error {
+	listener, err := net.Listen("tcp", app.Server.Addr)
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("start HTTP server: %w", err)
 	}
 
-	app.Discord, err = discord.NewDiscord(
-		app.Client,
-		app.Config.Bot.Identity,
-		app.Config.Bot.Api,
-		app.Config.Bot.ApiVersion,
-	)
-	if err != nil {
-		panic(err)
-	}
-}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var wg sync.WaitGroup
+	app.errorHandler(ctx, &wg)
+	app.Services.Dispatcher.Start(ctx, &wg)
+	wg.Go(func() {
+		if err := app.Server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			cancel(fmt.Errorf("HTTP server: %w", err))
+		}
+	})
+	wg.Go(func() {
+		if err := app.Discord.Run(ctx); err != nil {
+			cancel(fmt.Errorf("Discord gateway: %w", err))
+		}
+	})
 
-func (app *Application) Start(ctx context.Context, wg *sync.WaitGroup) {
-	app.Services = Services{
-		Dispatcher: receiver.NewDispatchService(app.Discord, app.Storage),
-	}
-
-	server.Start(app.Server, wg)
-	app.errorHandler(ctx, wg)
-
-	app.Services.Dispatcher.Start(ctx, wg)
-	app.Discord.Start(ctx, wg)
-}
-
-func (app *Application) Stop(ctx context.Context, wg *sync.WaitGroup) {
-	server.Stop(ctx, app.Server)
+	<-ctx.Done()
+	// The application context is already canceled. Give active HTTP requests
+	// their own deadline to finish before returning.
+	shutdownCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer stop()
+	err = app.Server.Shutdown(shutdownCtx)
+	wg.Wait()
 	if app.PgPool != nil {
 		app.PgPool.Close()
 	}
-	wg.Wait()
+	if cause := context.Cause(ctx); !errors.Is(cause, context.Canceled) {
+		return errors.Join(cause, err)
+	}
+	return err
 }
